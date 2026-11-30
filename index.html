@@ -1,0 +1,636 @@
+<!doctype html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8">
+    <title>Spine Viewer & Exporter</title>
+    <link rel="stylesheet" href="./Spine/spine-player.css">
+
+    <style>
+        body {
+            margin:0;
+            background:#20232b;
+            color:white;
+            font:16px sans-serif;
+        }
+
+        #player {
+            height:68vh;
+        }
+
+        #export, .resources {
+            display:flex;
+            gap:12px;
+            flex-wrap:wrap;
+            padding:12px;
+            align-items:center;
+        }
+
+        button, select {
+            font:inherit;
+            padding:8px;
+        }
+
+        #status, #progress {
+            padding:8px;
+        }
+    </style>
+</head>
+<body>
+    <!-- Просмотр модели и параметры экспорта -->
+    <div class="resources">
+        <label>Скелет <input id="skeletonFile" type="file" accept=".bytes,.skel,.json"></label>
+        <label>Атлас <input id="atlasFile" type="file" accept=".atlas,.txt"></label>
+        <label>Текстуры <input id="textureFiles" type="file" accept="image/*,.png,.webp" multiple></label>
+        <button id="loadModel">Загрузить модель</button>
+    </div>
+    <div id="player"></div>
+    <div id="export">
+        <span>30 FPS</span>
+        <label>Размер <select id="size">
+            <option>2048</option>
+            <option>4096</option>
+            <option>8192</option>
+        </select></label>
+        <label>Сглаживание <select id="ss">
+            <option>2</option>
+            <option>1</option>
+        </select>×</label>
+        <small>Рендер до 8192 px; на 8192 сглаживание 1×.</small>
+        <span>Альфа: PMA</span>
+        <label>Качество PNG <select id="pngMode">
+            <option value="full">Максимальное — RGBA 32 бит</option>
+            <option value="rgba64">RGBA 64 бит (16 бит на канал)</option>
+            <option value="indexed">Компактное — 256 цветов</option>
+        </select></label>
+        <button id="png" disabled>Скачать PNG</button>
+        <span>Видео: 2048 × 2048</span>
+        <button id="cancel" disabled>Отмена</button>
+        <button id="video" disabled>Скачать всю анимацию (WebM)</button>
+    </div>
+    <div id="progress"></div>
+    <div id="status">Выберите файлы модели и нажмите «Загрузить модель».</div>
+
+    <!-- Локальная библиотека Spine -->
+    <script src="./Spine/spine-player.js"></script>
+    <script>
+        // Состояние приложения и доступ к интерфейсу
+        // ────────────────────────────────────────────────────────────
+        const $ = id => document.getElementById(id);
+        let player, busy = false, modelName = "model";
+
+        // Настройка WebGL и прозрачности PMA
+        // ────────────────────────────────────────────────────────────
+        if (!window.spine) {
+            $('status').textContent = 'Не найдена библиотека Spine/spine-player.js. Проверьте путь и локальный HTTP-сервер.';
+            throw Error('Spine library missing');
+        }
+        const originalUpload = spine.webgl.GLTexture.prototype.update;
+        spine.webgl.GLTexture.prototype.update = function (m) {
+            const gl = this.context.gl, old = gl.getParameter(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL);
+            gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+            try {
+                return originalUpload.call(this, m);
+            }
+            finally {
+                gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, old);
+            }
+        };
+        const original = HTMLCanvasElement.prototype.getContext;
+        HTMLCanvasElement.prototype.getContext = function (t, o) {
+            if (['webgl', 'webgl2', 'experimental-webgl'].includes(t))
+                o = { ...o, preserveDrawingBuffer: true };
+            return original.call(this, t, o);
+        };
+
+        // Вспомогательные функции для бинарных файлов
+        // ────────────────────────────────────────────────────────────
+        const enc = new TextEncoder();
+        const bytes = (...a) => Uint8Array.from(a);
+        const join = (...a) => {
+            let r = new Uint8Array(a.reduce((s, x) => s + x.length, 0)), i = 0;
+            for (let x of a) {
+                r.set(x, i);
+                i += x.length;
+            }
+            return r;
+        };
+        const u32 = n => bytes(n >>> 24, n >>> 16, n >>> 8, n);
+        function save(b, name) {
+            let u = URL.createObjectURL(b), a = document.createElement('a');
+            a.href = u;
+            a.download = name;
+            document.body.append(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(u), 60000);
+        }
+
+        // Canvas и фильтрация текстур
+        // ────────────────────────────────────────────────────────────
+        function canvas() {
+            let c = player?.canvas || document.querySelector('#player canvas');
+            if (!c || !c.width || !c.height)
+                throw Error('Canvas недоступен');
+            return c;
+        }
+        function textureMode() {
+            const gl = player.context.gl;
+            const textures = new Set();
+            for (const skin of player.skeleton.data.skins)
+                for (const e of skin.getAttachments()) {
+                    const t = e.attachment.region?.texture;
+                    if (t)
+                        textures.add(t);
+                }
+            for (const t of textures) {
+                t.bind();
+                gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+                gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, t.getImage());
+                gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+                t.setFilters(gl.LINEAR, gl.LINEAR);
+            }
+        }
+
+        // Границы модели и независимый рендерер
+        // ────────────────────────────────────────────────────────────
+        function bounds(sk) {
+            const o = new spine.Vector2(), z = new spine.Vector2();
+            sk.getBounds(o, z);
+            if (!Number.isFinite(z.x + z.y) || z.x <= 0 || z.y <= 0)
+                throw Error('Нет видимой геометрии');
+            return { x: o.x, y: o.y, r: o.x + z.x, t: o.y + z.y };
+        }
+        function makeExport(sk, box, videoSize = 0) {
+            const gl = player.context.gl, renderer = player.sceneRenderer, cam = renderer.camera, n = videoSize || +$('size').value, limit = Math.min(gl.getParameter(gl.MAX_TEXTURE_SIZE), gl.getParameter(gl.MAX_RENDERBUFFER_SIZE), gl.getParameter(gl.MAX_VIEWPORT_DIMS)[0], gl.getParameter(gl.MAX_VIEWPORT_DIMS)[1]), q = Math.min(n * (videoSize ? 1 : +$('ss').value), limit, 8192);
+            if (q < n)
+                throw Error('GPU не поддерживает выбранный размер');
+            const fb = gl.createFramebuffer(), tex = gl.createTexture();
+            gl.bindTexture(gl.TEXTURE_2D, tex);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, q, q, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+            gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+            const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+            if (!ok) {
+                gl.deleteFramebuffer(fb);
+                gl.deleteTexture(tex);
+                throw Error('Не удалось создать буфер экспорта');
+            }
+            ;
+            const raw = new Uint8Array(q * q * 4), hi = document.createElement('canvas'), out = document.createElement('canvas');
+            hi.width = hi.height = q;
+            out.width = out.height = n;
+            const hc = hi.getContext('2d'), oc = out.getContext('2d'), im = hc.createImageData(q, q), span = Math.max(box.r - box.x, box.t - box.y) / 0.88;
+            return { out, draw() {
+                    const old = [cam.viewportWidth, cam.viewportHeight, cam.zoom, cam.position.x, cam.position.y], vp = gl.getParameter(gl.VIEWPORT);
+                    try {
+                        gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+                        gl.viewport(0, 0, q, q);
+                        gl.clearColor(0, 0, 0, 0);
+                        gl.clear(gl.COLOR_BUFFER_BIT);
+                        cam.setViewport(span, span);
+                        cam.zoom = 1;
+                        cam.position.x = (box.x + box.r) / 2;
+                        cam.position.y = (box.y + box.t) / 2;
+                        renderer.begin();
+                        renderer.drawSkeleton(sk, true);
+                        renderer.end();
+                        gl.readPixels(0, 0, q, q, gl.RGBA, gl.UNSIGNED_BYTE, raw);
+                    }
+                    finally {
+                        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+                        gl.viewport(...vp);
+                        cam.setViewport(old[0], old[1]);
+                        cam.zoom = old[2];
+                        cam.position.x = old[3];
+                        cam.position.y = old[4];
+                        cam.update();
+                    }
+                    for (let y = 0; y < q; y++)
+                        for (let x = 0; x < q; x++) {
+                            let i = ((q - 1 - y) * q + x) * 4, j = (y * q + x) * 4, a = raw[i + 3];
+                            im.data[j + 3] = videoSize ? 255 : a;
+                            for (let k = 0; k < 3; k++)
+                                im.data[j + k] = videoSize ? raw[i + k] : (a ? Math.min(255, Math.round(raw[i + k] * 255 / a)) : 0);
+                        }
+                    hc.putImageData(im, 0, 0);
+                    oc.clearRect(0, 0, n, n);
+                    oc.imageSmoothingEnabled = true;
+                    oc.imageSmoothingQuality = 'high';
+                    oc.drawImage(hi, 0, 0, n, n);
+                    return out;
+                }, close() {
+                    gl.deleteFramebuffer(fb);
+                    gl.deleteTexture(tex);
+                } };
+        }
+
+        // Получение текущего кадра
+        // ────────────────────────────────────────────────────────────
+        function snapshot() {
+            textureMode();
+            const sk = player.skeleton, r = makeExport(sk, bounds(sk));
+            try {
+                return r.draw();
+            }
+            finally {
+                r.close();
+            }
+        }
+
+        // Кодирование PNG: палитра и 16 бит на канал
+        // ────────────────────────────────────────────────────────────
+        const crcTable = Array.from({ length: 256 }, (_, i) => {
+            for (let j = 0; j < 8; j++)
+                i = i & 1 ? 0xedb88320 ^ (i >>> 1) : i >>> 1;
+            return i;
+        });
+        function chunk(n, d) {
+            let b = join(enc.encode(n), d), c = 0xffffffff;
+            for (let x of b)
+                c = crcTable[(c ^ x) & 255] ^ (c >>> 8);
+            return join(u32(d.length), b, u32(c ^ 0xffffffff));
+        }
+        async function indexed(c) {
+            let w = c.width, h = c.height, p = c.getContext('2d').getImageData(0, 0, w, h).data;
+            let hist = new Map(), key = (r, g, b, a) => a === 0 ? 0 : 1 + ((r >> 3) << 14) + ((g >> 3) << 9) + ((b >> 3) << 4) + (a >> 4);
+            for (let i = 0; i < p.length; i += 4) {
+                let k = key(...p.subarray(i, i + 4)), v = hist.get(k);
+                if (!v)
+                    hist.set(k, v = [0, 0, 0, 0, 0, k]);
+                v[4]++;
+                for (let j = 0; j < 4; j++)
+                    v[j] += p[i + j];
+            }
+            let transparent = hist.get(0);
+            hist.delete(0);
+            let bins = [...hist.values()].map(v => [...v.slice(0, 4).map(x => x / v[4]), v[4], v[5]]);
+            let boxes = bins.length ? [bins] : [];
+            function stats(b) {
+                let lo = [255, 255, 255, 255], hi = [0, 0, 0, 0], n = 0;
+                for (let v of b) {
+                    n += v[4];
+                    for (let j = 0; j < 4; j++) {
+                        lo[j] = Math.min(lo[j], v[j]);
+                        hi[j] = Math.max(hi[j], v[j]);
+                    }
+                }
+                let ranges = hi.map((x, j) => (x - lo[j]) * (j === 3 ? 1.5 : 1)), axis = ranges.indexOf(Math.max(...ranges));
+                return [ranges[axis] * Math.sqrt(n), axis, n];
+            }
+            while (boxes.length < 256 - (transparent ? 1 : 0)) {
+                let best = -1, score = -1, st;
+                boxes.forEach((b, i) => {
+                    if (b.length > 1) {
+                        let s = stats(b);
+                        if (s[0] > score) {
+                            best = i;
+                            score = s[0];
+                            st = s;
+                        }
+                    }
+                });
+                if (best < 0)
+                    break;
+                let b = boxes[best].sort((a, z) => a[st[1]] - z[st[1]]), n = 0, k = 0;
+                while (k < b.length - 1 && n < st[2] / 2)
+                    n += b[k++][4];
+                k = Math.max(1, k);
+                boxes.splice(best, 1, b.slice(0, k), b.slice(k));
+            }
+            let palette = transparent ? [[0, 0, 0, 0]] : [], map = new Map();
+            if (transparent)
+                map.set(0, 0);
+            for (let b of boxes) {
+                let n = b.reduce((s, v) => s + v[4], 0), idx = palette.length;
+                palette.push([0, 1, 2, 3].map(j => Math.round(b.reduce((s, v) => s + v[j] * v[4], 0) / n)));
+                for (let v of b)
+                    map.set(v[5], idx);
+            }
+            let raw = new Uint8Array((w + 1) * h);
+            for (let y = 0; y < h; y++)
+                for (let x = 0; x < w; x++) {
+                    let i = (y * w + x) * 4;
+                    raw[y * (w + 1) + x + 1] = map.get(key(...p.subarray(i, i + 4)));
+                }
+            let compressed = new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream('deflate'))).arrayBuffer());
+            return new Blob([bytes(137, 80, 78, 71, 13, 10, 26, 10), chunk('IHDR', join(u32(w), u32(h), bytes(8, 3, 0, 0, 0))), chunk('PLTE', bytes(...palette.flatMap(v => v.slice(0, 3)))), chunk('tRNS', bytes(...palette.map(v => v[3]))), chunk('IDAT', compressed), chunk('IEND', bytes())], { type: 'image/png' });
+        }
+        async function rgba64(c) {
+            const w = c.width, h = c.height, ctx = c.getContext('2d');
+            let y = 0;
+            const rows = new ReadableStream({ pull(controller) {
+                    if (y === h) {
+                        controller.close();
+                        return;
+                    }
+                    const count = Math.min(8, h - y), p = ctx.getImageData(0, y, w, count).data, raw = new Uint8Array(count * (w * 8 + 1));
+                    for (let r = 0; r < count; r++) {
+                        let j = r * (w * 8 + 1) + 1;
+                        for (let i = r * w * 4; i < (r + 1) * w * 4; i++) {
+                            raw[j++] = p[i];
+                            raw[j++] = p[i];
+                        }
+                    }
+                    y += count;
+                    controller.enqueue(raw);
+                } });
+            const reader = rows.pipeThrough(new CompressionStream('deflate')).getReader();
+            const parts = [bytes(137, 80, 78, 71, 13, 10, 26, 10), chunk('IHDR', join(u32(w), u32(h), bytes(16, 6, 0, 0, 0)))];
+            while (true) {
+                const { done, value } = await reader.read();
+                if (done)
+                    break;
+                parts.push(chunk('IDAT', value));
+            }
+            parts.push(chunk('IEND', bytes()));
+            return new Blob(parts, { type: 'image/png' });
+        }
+
+        // Управление экспортом и обработка ошибок
+        // ────────────────────────────────────────────────────────────
+        async function run(fn) {
+            if (busy)
+                return;
+            busy = true;
+            $('loadModel').disabled = true;
+            $('png').disabled = $('video').disabled = true;
+            try {
+                await fn();
+            }
+            catch (e) {
+                $('progress').textContent = 'Ошибка: ' + e.message;
+                console.error(e);
+            }
+            finally {
+                busy = false;
+                $('png').disabled = false;
+                $('video').disabled = !player.animationState.getCurrent(0);
+                $('loadModel').disabled = false;
+            }
+        }
+
+        // Экспорт PNG
+        // ────────────────────────────────────────────────────────────
+        $('png').onclick = () => run(async () => {
+            let c = snapshot(), compact = $('pngMode').value === 'indexed', deep = $('pngMode').value === 'rgba64';
+            $('progress').textContent = compact ? 'Оптимизация палитры…' : 'Сохранение PNG без потери качества…';
+            let blob = compact ? await indexed(c) : deep ? await rgba64(c) : await new Promise((resolve, reject) => c.toBlob(b => b ? resolve(b) : reject(Error('Не удалось создать PNG')), 'image/png'));
+            save(blob, compact ? modelName + '_indexed.png' : deep ? modelName + '_rgba64.png' : modelName + '.png');
+            $('progress').textContent = 'PNG готов: ' + c.width + ' × ' + c.height + (compact ? ' • 256 цветов' : deep ? ' • RGBA 64 бит (из 8-битного рендера)' : ' • полноцветный RGBA');
+        });
+
+        // Контейнер WebM (EBML)
+        // ────────────────────────────────────────────────────────────
+        function num(n) {
+            let a = [];
+            do {
+                a.unshift(n % 256);
+                n = Math.floor(n / 256);
+            } while (n);
+            return bytes(...a);
+        }
+        function vint(n) {
+            let l = 1;
+            while (n >= 2 ** (7 * l) - 1)
+                l++;
+            let a = new Uint8Array(l);
+            for (let i = l - 1; i >= 0; i--) {
+                a[i] = n % 256;
+                n = Math.floor(n / 256);
+            }
+            a[0] |= 1 << (8 - l);
+            return a;
+        }
+        const el = (id, d) => join(num(id), vint(d.length), d), N = (id, n) => el(id, num(n)), S = (id, s) => el(id, enc.encode(s));
+        function F(id, n) {
+            let a = new Uint8Array(8);
+            new DataView(a.buffer).setFloat64(0, n);
+            return el(id, a);
+        }
+        function webm(frames, w, h, duration, fps) {
+            let header = el(0x1a45dfa3, join(N(0x4286, 1), N(0x42f7, 1), N(0x42f2, 4), N(0x42f3, 8), S(0x4282, 'webm'), N(0x4287, 2), N(0x4285, 2)));
+            let info = el(0x1549a966, join(N(0x2ad7b1, 1000000), F(0x4489, duration * 1000), S(0x4d80, 'Alicia'), S(0x5741, 'Alicia')));
+            let tracks = el(0x1654ae6b, el(0xae, join(N(0xd7, 1), N(0x73c5, 1), N(0x83, 1), S(0x86, 'V_VP8'), N(0x23e383, Math.round(1e9 / fps)), el(0xe0, join(N(0xb0, w), N(0xba, h))))));
+            let clusters = [], blocks = [], base = 0;
+            for (let f of frames) {
+                let t = Math.round(f.t / 1000);
+                if (t - base > 30000) {
+                    clusters.push(el(0x1f43b675, join(N(0xe7, base), ...blocks)));
+                    blocks = [];
+                    base = t;
+                }
+                let dt = t - base;
+                blocks.push(el(0xa3, join(bytes(0x81, dt >> 8, dt & 255, f.key ? 128 : 0), f.data)));
+            }
+            if (blocks.length)
+                clusters.push(el(0x1f43b675, join(N(0xe7, base), ...blocks)));
+            return new Blob([header, el(0x18538067, join(info, tracks, ...clusters))], { type: 'video/webm' });
+        }
+
+        // Покадровый экспорт видео и отмена
+        // ────────────────────────────────────────────────────────────
+        let cancelled = false;
+        const pause = ms => new Promise(r => setTimeout(r, ms));
+        $('cancel').onclick = () => {
+            cancelled = true;
+            $('cancel').disabled = true;
+            $('progress').textContent = 'Отмена…';
+        };
+        $('video').onclick = () => run(async () => {
+            if (!window.VideoEncoder)
+                throw Error('Нужен Chrome или Edge');
+            cancelled = false;
+            $('cancel').disabled = false;
+            let r, encoder, failure;
+            const check = () => {
+                if (cancelled)
+                    throw Error('Экспорт отменён');
+                if (failure)
+                    throw failure;
+            };
+            try {
+                textureMode();
+                const entry = player.animationState.getCurrent(0), anim = entry.animation, sk = new spine.Skeleton(player.skeleton.data);
+                if (player.skeleton.skin)
+                    sk.setSkin(player.skeleton.skin);
+                const fps = 30, count = Math.max(1, Math.ceil(anim.duration * fps)), w = 2048, h = w, frames = [];
+                let box;
+                function pose(t) {
+                    sk.setToSetupPose();
+                    anim.apply(sk, -1, t, false, null, 1, spine.MixBlend.setup, spine.MixDirection.mixIn);
+                    sk.updateWorldTransform();
+                }
+                for (let i = 0; i < count; i++) {
+                    check();
+                    pose(i / fps);
+                    let b = bounds(sk);
+                    box = box ? { x: Math.min(box.x, b.x), y: Math.min(box.y, b.y), r: Math.max(box.r, b.r), t: Math.max(box.t, b.t) } : b;
+                    if (i % 4 === 0) {
+                        $('progress').textContent = `Подготовка ${i + 1}/${count}`;
+                        await pause(20);
+                    }
+                }
+                let config = { codec: 'vp8', width: w, height: h, bitrate: w >= 4096 ? 40000000 : w >= 2048 ? 20000000 : 8000000, framerate: fps, hardwareAcceleration: 'prefer-hardware', latencyMode: 'quality' };
+                if (!(await VideoEncoder.isConfigSupported(config)).supported) {
+                    config.hardwareAcceleration = 'no-preference';
+                    if (!(await VideoEncoder.isConfigSupported(config)).supported)
+                        throw Error('Кодек не поддерживает выбранное разрешение');
+                }
+                r = makeExport(sk, box, w);
+                encoder = new VideoEncoder({ output: f => {
+                        let data = new Uint8Array(f.byteLength);
+                        f.copyTo(data);
+                        frames.push({ t: f.timestamp, key: f.type === 'key', data });
+                    }, error: e => failure = e });
+                encoder.configure(config);
+                for (let i = 0; i < count; i++) {
+                    check();
+                    await pause(80);
+                    while (encoder.encodeQueueSize >= 2) {
+                        check();
+                        await pause(50);
+                    }
+                    check();
+                    pose(i / fps);
+                    let c = r.draw(), frame = new VideoFrame(c, { timestamp: Math.round(i * 1e6 / fps), duration: Math.round(1e6 / fps), alpha: 'discard' });
+                    try {
+                        encoder.encode(frame, { keyFrame: i % (fps * 2) === 0 });
+                    }
+                    finally {
+                        frame.close();
+                    }
+                    $('progress').textContent = `Экспорт ${i + 1}/${count} (${Math.round((i + 1) / count * 100)}%)`;
+                    if (i % 8 === 7)
+                        await encoder.flush();
+                }
+                await encoder.flush();
+                check();
+                frames.sort((a, b) => a.t - b.t);
+                await pause(100);
+                save(webm(frames, w, h, count / fps, fps), modelName + '_' + anim.name.replace(/[\\/:*?"<>|]/g, '_') + '.webm');
+                $('progress').textContent = 'Видео готово';
+            }
+            finally {
+                $('cancel').disabled = true;
+                if (encoder && encoder.state !== 'closed')
+                    encoder.close();
+                if (r)
+                    r.close();
+            }
+        });
+
+        // Загрузка локальных ресурсов и запуск Spine
+        // ────────────────────────────────────────────────────────────
+        // Чтение выбранных файлов без отправки на сервер.
+        function dataURI(blob) {
+            return new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () => resolve(reader.result);
+                reader.onerror = () => reject(reader.error);
+                reader.readAsDataURL(blob);
+            });
+        }
+
+        // Определение страниц атласа средствами самого Spine.
+        function atlasPages(text) {
+            const pages = [];
+            new spine.TextureAtlas(text, name => {
+                pages.push(name);
+                const image = document.createElement('img');
+                image.width = image.height = 16;
+                return new spine.FakeTexture(image);
+            });
+            return pages;
+        }
+
+        function textureKey(name) {
+            return name.split(/[\\/]/).pop().toLowerCase()
+                .replace(/\.(png|webp|jpg|jpeg)$/i, '')
+                .replace(/\.rgba4444$/i, '');
+        }
+
+        function releasePlayer() {
+            if (!player) return;
+            player.stopRendering?.();
+            player.assetManager?.dispose();
+            player.sceneRenderer?.dispose();
+            player.context?.gl?.getExtension('WEBGL_lose_context')?.loseContext();
+            player = null;
+            $('player').replaceChildren();
+        }
+
+        $('loadModel').onclick = async () => {
+            if (busy) return;
+            const status = $('status');
+            const skeleton = $('skeletonFile').files[0];
+            const atlas = $('atlasFile').files[0];
+            const textures = Array.from($('textureFiles').files);
+            if (!skeleton || !atlas || !textures.length) {
+                status.textContent = 'Выберите скелет, атлас и текстуры.';
+                return;
+            }
+            busy = true;
+            $('loadModel').disabled = $('png').disabled = $('video').disabled = true;
+            try {
+                status.textContent = 'Загрузка модели…';
+                const atlasText = (await atlas.text()).replace(/^\uFEFF/, '').replace(/filter:\s*[^\r\n]+/g, 'filter: Linear,Linear');
+                const pages = atlasPages(atlasText);
+                if (!pages.length) throw Error('Атлас не содержит страниц.');
+                const raw = {};
+                const used = new Set();
+                for (const page of pages) {
+                    const matches = textures.filter(file => textureKey(file.name) === textureKey(page));
+                    const file = matches.length === 1 ? matches[0] :
+                        pages.length === 1 && textures.length === 1 ? textures[0] : null;
+                    if (!file || used.has(file)) throw Error('Не найдена однозначная текстура для страницы: ' + page);
+                    used.add(file);
+                    raw[page] = await dataURI(file);
+                }
+                const isJSON = /\.json$/i.test(skeleton.name);
+                const skeletonKey = isJSON ? 'model.json' : 'model.skel';
+                // Читаем имена анимаций до запуска просмотрщика.
+                const probeAtlas = new spine.TextureAtlas(atlasText, () =>
+                    new spine.FakeTexture({width: 2048, height: 2048}));
+                const loader = new spine.AtlasAttachmentLoader(probeAtlas);
+                const data = isJSON
+                    ? new spine.SkeletonJson(loader).readSkeletonData(await skeleton.text())
+                    : new spine.SkeletonBinary(loader).readSkeletonData(new Uint8Array(await skeleton.arrayBuffer()));
+                const initialAnimation = data.animations.find(a => a.name.toLowerCase() === 'idle')?.name
+                    || data.animations[0]?.name;
+                probeAtlas.dispose();
+                raw[skeletonKey] = await dataURI(skeleton);
+                raw['model.atlas'] = await dataURI(new Blob([atlasText], {type:'text/plain'}));
+                releasePlayer();
+                modelName = skeleton.name.replace(/(?:\.skel)?\.(bytes|json|skel)$/i, '');
+                $('progress').textContent = '';
+                await new Promise((resolve, reject) => {
+                    player = new spine.SpinePlayer('player', {
+                        ...(isJSON ? {jsonUrl:skeletonKey} : {skelUrl:skeletonKey}),
+                        atlasUrl: 'model.atlas',
+                        animation: initialAnimation,
+                        rawDataURIs: raw,
+                        alpha: true,
+                        premultipliedAlpha: true,
+                        backgroundColor: '#00000000',
+                        success: p => { player = p; resolve(); },
+                        error: (p, message) => reject(Error(String(message).replace(/<br\s*\/?\s*>/gi, ' ')))
+                    });
+                });
+                status.textContent = modelName + ' • ' + (initialAnimation || 'без анимации') + ' • ' + pages.length + ' текстурных страниц';
+                $('png').disabled = false;
+                $('video').disabled = !player.animationState.getCurrent(0);
+            } catch (e) {
+                releasePlayer();
+                status.textContent = 'Ошибка загрузки: ' + e.message;
+                console.error(e);
+            } finally {
+                busy = false;
+                $('loadModel').disabled = false;
+            }
+        };
+    </script>
+</body>
+</html>
