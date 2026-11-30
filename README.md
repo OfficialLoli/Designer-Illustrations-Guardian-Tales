@@ -45,8 +45,8 @@ Designed with image quality, performance, simplicity, and ease of use in mind.
 ## Project Structure
 
 ```text
-Spine-Universal-Exporter/
-├── spine_universal_exporter.html
+Designer Illustrations Guardian Tales/
+├── index.html
 ├── Spine/
 │   ├── spine-player.js
 │   └── spine-player.css
