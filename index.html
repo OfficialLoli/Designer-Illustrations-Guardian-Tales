@@ -2,635 +2,78 @@
 <html lang="ru">
 <head>
     <meta charset="utf-8">
-    <title>Spine Viewer & Exporter</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <title>Spine Viewer & Exporter V0.0.2</title>
     <link rel="stylesheet" href="./Spine/spine-player.css">
 
-    <style>
-        body {
-            margin:0;
-            background:#20232b;
-            color:white;
-            font:16px sans-serif;
-        }
-
-        #player {
-            height:68vh;
-        }
-
-        #export, .resources {
-            display:flex;
-            gap:12px;
-            flex-wrap:wrap;
-            padding:12px;
-            align-items:center;
-        }
-
-        button, select {
-            font:inherit;
-            padding:8px;
-        }
-
-        #status, #progress {
-            padding:8px;
-        }
-    </style>
+    <link rel="stylesheet" href="./style.css">
 </head>
 <body>
     <!-- Просмотр модели и параметры экспорта -->
     <div class="resources">
-        <label>Скелет <input id="skeletonFile" type="file" accept=".bytes,.skel,.json"></label>
-        <label>Атлас <input id="atlasFile" type="file" accept=".atlas,.txt"></label>
-        <label>Текстуры <input id="textureFiles" type="file" accept="image/*,.png,.webp" multiple></label>
-        <button id="loadModel">Загрузить модель</button>
+        <label>Скелет <input id="skeletonFile" type="file" multiple accept=".bytes,.skel,.json"></label>
+        <label>Атлас <input id="atlasFile" type="file" multiple accept=".atlas,.txt"></label>
+        <label>Текстуры и фоны <input id="textureFiles" type="file" accept="image/*,.png,.webp" multiple></label>
+        <button id="loadModel">Добавить ресурсы</button>
+        <label>Библиотека ассетов <select id="assetLibrary" disabled></select></label>
+        <button id="clearLibrary" disabled>Очистить библиотеку</button><p id="libraryStatus" role="status"></p>
+        <section id="assetLoading" class="asset-loading" hidden aria-label="Загрузка ассетов">
+          <div class="asset-loading-head"><span class="asset-spinner" aria-hidden="true"></span><strong id="assetLoadingTitle" role="status">Загрузка ассетов</strong><span id="assetLoadingCount"></span></div>
+          <progress id="assetLoadingBar" max="1" aria-label="Прогресс текущего этапа"></progress>
+          <small id="assetLoadingDetail"></small>
+        </section>
+        <details class="section-help"><summary>ⓘ Справочник: загрузка модели</summary><div class="help-content"><dl><dt>Скелет</dt><dd>Файл .skel, .skel.bytes или .json содержит кости, привязки и анимации. Используйте данные, совместимые со Spine Runtime 3.8.</dd><dt>Атлас</dt><dd>Файл .atlas или .atlas.txt описывает расположение частей модели на текстурах. Он должен соответствовать скелету.</dd><dt>Текстуры</dt><dd>Выберите все страницы атласа одновременно (PNG, WebP или другой поддерживаемый браузером формат). Имена должны соответствовать страницам атласа; при единственной странице допускается одна текстура с другим именем.</dd><dt>Загрузить модель</dt><dd>Выберите несколько скелетов, атласов и текстур и нажмите «Добавить ресурсы». Файлы накапливаются в библиотеке до очистки или перезагрузки страницы. Наборы сопоставляются по именам и проверке совместимости. Неоднозначные связи не загружаются. Переключайте готовые наборы в списке библиотеки. При ошибке проверьте версию скелета и соответствие файлов. По умолчанию выбирается idle, если она существует, иначе первая анимация.</dd></dl></div></details>
     </div>
     <div id="player"></div>
-    <div id="export">
-        <span>30 FPS</span>
-        <label>Размер <select id="size">
-            <option>2048</option>
-            <option>4096</option>
-            <option>8192</option>
-        </select></label>
-        <label>Сглаживание <select id="ss">
-            <option>2</option>
-            <option>1</option>
-        </select>×</label>
-        <small>Рендер до 8192 px; на 8192 сглаживание 1×.</small>
-        <span>Альфа: PMA</span>
-        <label>Качество PNG <select id="pngMode">
-            <option value="full">Максимальное — RGBA 32 бит</option>
-            <option value="rgba64">RGBA 64 бит (16 бит на канал)</option>
-            <option value="indexed">Компактное — 256 цветов</option>
-        </select></label>
-        <button id="png" disabled>Скачать PNG</button>
-        <span>Видео: 2048 × 2048</span>
-        <button id="cancel" disabled>Отмена</button>
-        <button id="video" disabled>Скачать всю анимацию (WebM)</button>
+    <p id="assetTypeStatus" role="status">Тип ресурсов: модель не загружена.</p>
+    <div id="advanced" class="advanced-panel">
+      <fieldset id="directionPanel" disabled><legend>Направление и анимации</legend><p class="feature-status" role="status"></p><label>Скелет / направление <select id="direction"></select></label><label><input type="checkbox" id="mirror"> Отразить горизонтально</label><label>Поиск <input id="animSearch" type="search" placeholder="idle, walk, sword..."></label><label>Категория <select id="animCategory"><option value="">Все</option><option>Основные</option><option>Эмоции</option><option>Слои</option><option>Другие</option></select></label><label>Анимация <select id="animBrowser"></select></label><button id="playSelected">Воспроизвести</button><details class="section-help"><summary>ⓘ Справочник</summary>Выберите несколько скелетов с общим атласом. Направление определяется по имени файла; отражение меняет также асимметричные детали. Поиск и категории используют реальные имена анимаций.</details></fieldset>
+      <fieldset id="tracksPanel" disabled><legend>Animation Tracks и эмоции</legend><p class="feature-status" role="status"></p><label>Track 1 / эмоция <select id="emotion"></select></label><label>Track 2 <select id="layer2"></select></label><label>Вес Track 2 <input id="layerWeight" type="range" min="0" max="1" step="0.05" value="1"></label><details class="section-help"><summary>ⓘ Справочник</summary>Track 0 - основное движение. Track 1 использует анимации с префиксом [emo], Track 2 - любой дополнительный слой. Слои могут менять одни и те же свойства; верхний слой имеет приоритет. Эмоции доступны только при наличии соответствующих анимаций.</details></fieldset>
+      <fieldset id="skinPanel" disabled><legend>Skin & Attachment Manager</legend><p class="feature-status" role="status"></p><label>Скин <select id="skinChoice"></select></label><label>Слот <select id="slotChoice"></select></label><label>Элемент <select id="attachmentChoice"></select></label><button id="applyAttachment">Применить элемент</button><button id="resetAttachments">Сбросить элементы</button><details class="section-help"><summary>ⓘ Справочник</summary>Выбирайте существующие скины и элементы скелета. Скрытие и ручная замена слота имеют приоритет над анимацией. Внешнее оружие без соответствующих данных привязки не импортируется.</details></fieldset>
+      <fieldset id="eventsPanel" disabled><legend>Animation Events и Queue</legend><p class="feature-status" role="status"></p><div id="eventList" class="event-list"></div><button id="queueAdd">Добавить выбранную анимацию</button><ol id="queueList"></ol><button id="queuePlay">Воспроизвести очередь</button><button id="queueClear">Очистить очередь</button><details class="section-help"><summary>ⓘ Справочник</summary>События отображаются по времени основной анимации; нажмите событие для перехода к кадру. Очередь воспроизводит действия последовательно, без смешивания. Экспорт видео использует текущую основную анимацию, а не всю очередь.</details></fieldset>
+      <fieldset id="pixelPanel" disabled><legend>Pixel Art и Sprite Sheet</legend><p class="feature-status" role="status"></p><label><input id="pixelMode" type="checkbox"> Pixel Art Mode</label><label>Множитель <select id="pixelScale"><option>1</option><option>2</option><option>3</option><option selected>4</option><option>8</option><option>16</option></select></label><label>Кадров в секунду <input id="sheetFPS" type="number" min="1" max="60" value="12"></label><label>Столбцы <input id="sheetCols" type="number" min="1" max="64" value="8"></label><button id="sheetExport">Скачать Sprite Sheet PNG</button><details class="section-help"><summary>ⓘ Справочник</summary>Pixel Art использует Nearest, 1× SSAA и целочисленный масштаб при исходном размере. Sprite Sheet сохраняет выбранный промежуток в виде сетки кадров с одинаковыми границами, без потери прозрачности.</details></fieldset>
     </div>
-    <div id="progress"></div>
-    <div id="status">Выберите файлы модели и нажмите «Загрузить модель».</div>
+    <div class="viewer-help"><details class="section-help"><summary>ⓘ Справочник: просмотр модели</summary><div class="help-content"><dl><dt>Анимация</dt><dd>Выберите нужную анимацию в меню проигрывателя Spine. PNG сохраняет текущую позу, видео - выбранную анимацию от начала до конца.</dd><dt>Управление</dt><dd>Используйте доступные кнопки проигрывателя для паузы и выбора момента. Пауза помогает точно выбрать кадр для изображения. Размер области просмотра не определяет разрешение экспорта.</dd></dl></div></details></div>
+    <div id="export">
+      <fieldset><legend>Общий рендеринг</legend>
+        <details class="section-help"><summary>ⓘ Справочник: общий рендеринг</summary><div class="help-content"><dl><dt>Суперсэмплинг (SSAA)</dt><dd>1× рендерит в целевом размере. 2× удваивает ширину и высоту промежуточного буфера, затем уменьшает результат: края становятся мягче, но расход памяти буфера растёт примерно в четыре раза. При превышении лимита GPU используется 1×.</dd><dt>Фильтрация</dt><dd>Auto и Linear смешивают соседние тексели, уменьшая резкие переходы. Nearest выбирает ближайший тексель, сохраняя пиксельные края. Для полного отключения сглаживания выберите Nearest и 1×.</dd><dt>PMA (рекомендуется для Guardian Tales)</dt><dd>Режим по умолчанию. Для большинства используемых в этом конструкторе ресурсов Guardian Tales рекомендуется PMA, если текстуры уже предумножены. Для уже предумноженных текстур (RGB умножен на альфу). Не применяйте повторное предумножение: полупрозрачные края могут потемнеть.</dd><dt>Straight → PMA</dt><dd>Для обычных непредумноженных текстур: преобразование при загрузке в GPU. Может уменьшить ореолы при линейной фильтрации.</dd><dt>Straight Alpha</dt><dd>Для текстур с независимыми RGB и альфой, без предумножения при загрузке. Если появляются тёмные или светлые ореолы, проверьте исходный тип альфы.</dd><dt>Фон ассета</dt><dd>Загрузите фон bg_ вместе с текстурами. При совпадении имени ассета появится галочка. Фон сразу отображается в просмотрщике и добавляется при экспорте, заполняет холст с сохранением пропорций и центральной обрезкой. Прозрачность видео и Raw PMA при включённом фоне недоступны.</dd><dt>Рекомендация</dt><dd>Для обычной иллюстрации начните с Linear и 2×, для пиксельной графики - Nearest и 1×. При загрузке нового набора Pixel Assets автоматически выбираются 1× и Nearest. Эти параметры можно изменить вручную; переключение направления их не сбрасывает. При переходе с Pixel Assets на иллюстрацию возвращаются 2× и Auto (Linear). Для ресурсов Guardian Tales начните с PMA. Другие режимы выбирайте только в соответствии с исходным типом альфы текстур, а не по формату результата.</dd></dl></div></details>
+        <label id="assetBackgroundLabel" class="asset-background-setting" hidden>Фон ассета <span class="asset-background-toggle"><input type="checkbox" id="assetBackground"><span class="asset-switch" aria-hidden="true"></span><span id="assetBackgroundState">Без фона</span></span><small id="assetBackgroundName"></small></label>
+        <label>Суперсэмплинг <select id="ss"><option value="1">Без SSAA (1×)</option><option value="2" selected>SSAA 2×</option></select></label>
+        <label>Альфа текстур <select id="alphaMode"><option value="pma" selected>PMA (рекомендуется для Guardian Tales)</option><option value="convert">Straight → PMA</option><option value="straight">Straight Alpha</option></select></label>
+        <label>Фильтрация <select id="textureFilter"><option value="auto">Auto (Linear)</option><option value="linear">Linear</option><option value="nearest">Nearest - без фильтрации (сглаживания)</option></select></label>
+        <small>Nearest + 1× отключает сглаживание. SSAA применяется к обоим форматам; при превышении лимита GPU используется 1×.</small>
+      </fieldset>
+      <fieldset><legend>Экспорт изображения</legend>
+        <details class="section-help"><summary>ⓘ Справочник: экспорт изображения</summary><div class="help-content"><dl><dt>Формат</dt><dd>PNG - без потерь, с прозрачностью; WebP - компактный формат с прозрачностью и регулируемым качеством; JPEG - с потерями, прозрачные области заменяются белым фоном.</dd><dt>Размер</dt><dd>Исходный размер рассчитывается по границам текущей позы: одна единица скелета на пиксель. Это не размер атласа. 2048, 4096 и 8192 создают квадратный холст с сохранением пропорций. В режиме «Вручную» задайте ширину и высоту от 1 до 8192 px. Модель вписывается в холст без растягивания. Увеличение не восстанавливает детали текстур.</dd><dt>Глубина PNG</dt><dd>32 бит - RGBA по 8 бит на канал, универсальный вариант. 64 бит - RGBA по 16 бит на канал, но исходный буфер 8-битный, поэтому новой точности нет. 8 бит - индексированная палитра до 256 цветов, возможны потери оттенков и прозрачности. Для 8/64 бит требуется CompressionStream.</dd><dt>RGB PNG</dt><dd>Straight - стандартное представление цветов для PNG. Raw PMA - диагностический режим для проверки предумноженных цветов, не рекомендуется для обычного просмотра.</dd><dt>Качество JPEG / WebP</dt><dd>1–100% задаёт качество кодирования: большее значение обычно уменьшает артефакты и увеличивает файл. 100% не гарантирует отсутствие потерь. Для PNG настройка недоступна.</dd><dt>Скачать изображение</dt><dd>Сохраняет текущий кадр. Для иллюстраций рекомендуются PNG 32 бит, Straight и исходный размер; для публикации небольших файлов - WebP 90–95%. На телефоне начните с небольшого разрешения.</dd></dl></div></details>
+        <label>Формат <select id="imageFormat"><option value="png">PNG</option><option value="webp">WebP</option><option value="jpeg">JPEG</option></select></label>
+        <label>Размер <select id="size"><option value="original">Исходный размер</option><option>2048</option><option>4096</option><option>8192</option><option value="custom">Вручную</option></select></label>
+        <div class="custom-size" id="imageCustomSize" hidden><label>Ширина (px) <input id="imageWidth" type="number" min="1" max="8192" step="1" value="1920" inputmode="numeric"></label><label>Высота (px) <input id="imageHeight" type="number" min="1" max="8192" step="1" value="1080" inputmode="numeric"></label><small>Пропорции модели сохраняются. Свободное место заполняется фоном.</small></div>
+        <label>Глубина PNG <select id="pngMode"><option value="full">RGBA 32 бит</option><option value="rgba64">RGBA 64 бит</option><option value="indexed">8 бит - 256 цветов</option></select></label>
+        <label>RGB PNG <select id="alphaOutput"><option value="straight">Straight</option><option value="raw">Raw PMA (диагностика)</option></select></label>
+        <label>Качество JPEG / WebP (%) <input id="imageQuality" type="number" min="1" max="100" value="95"></label>
+        <small id="imageHint" aria-live="polite"></small>
+        <button id="png" disabled>Скачать изображение</button>
+      </fieldset>
+      <fieldset><legend>Экспорт видео</legend>
+        <details class="section-help"><summary>ⓘ Справочник: экспорт видео</summary><div class="help-content"><dl><dt>Формат и кодек</dt><dd>WebM VP8 - более старый кодек; VP9 обычно эффективнее сжимает видео. MP4 H.264 удобен для распространения, но здесь записывается через MediaRecorder в реальном времени. Доступность зависит от браузера и устройства.</dd><dt>Размер</dt><dd>Исходный размер охватывает границы поз, рассчитанных по кадрам всей анимации; размеры округляются до чётных. 2048 и 4096 создают квадратный холст. В режиме «Вручную» задайте ширину и высоту до 4096 px. Для WebM и MP4 обе стороны должны быть чётными, для GIF допустимы нечётные. Модель вписывается без растягивания. Большое разрешение повышает нагрузку и может не поддерживаться кодеком.</dd><dt>FPS</dt><dd>24 - меньше кадров и нагрузки; 30 - универсальный вариант; 60 - более плавное движение, но больше кадров для рендера и кодирования.</dd><dt>Режим битрейта</dt><dd>VBR распределяет данные по сложности кадров; CBR стремится к постоянному целевому битрейту. Фактический поток может отличаться. Для MP4 режим выбирает браузер.</dd><dt>Битрейт</dt><dd>Количество данных в секунду. Auto рассчитывает значение по ширине, высоте и FPS в диапазоне 1–100 Мбит/с. Пресеты 5–100 или ручное значение позволяют управлять размером и качеством. Например, 20 Мбит/с за 10 секунд - примерно 25 МБ при достижении целевого среднего потока.</dd><dt>Прозрачный фон</dt><dd>Экспериментальная возможность WebM VP8/VP9; совместимость зависит от проигрывателя. Для MP4 недоступна. Без прозрачности экспорт формирует непрозрачный фон.</dd><dt>Скачать видео / Отмена</dt><dd>Экспортирует выбранный промежуток анимации. Подготовка рассчитывает границы, затем создаются и кодируются кадры. Отмена прерывает обработку. MP4 на слабых устройствах может пропускать кадры.</dd><dt>GIF</dt><dd>Зацикленная анимация без звука, до 256 цветов на кадр. Прозрачность бинарная: альфа ниже 128 становится прозрачной. Битрейт не применяется. Высокое разрешение и FPS увеличивают размер файла.</dd><dt>Промежуток</dt><dd>Начало и конец в секундах относительно выбранной анимации. Кнопка «Вся анимация» сбрасывает диапазон. Границы кадра рассчитываются только для выбранного отрезка.</dd><dt>Рекомендация</dt><dd>Начните с исходного размера, 30 FPS, Auto и VBR для WebM. Для слабых устройств используйте 1× и меньшее разрешение. Если кодек недоступен, выберите другой формат.</dd></dl></div></details>
+        <label>Формат <select id="videoFormat"><option value="vp8">WebM (VP8)</option><option value="vp9">WebM (VP9)</option><option value="mp4">MP4 (H.264, MediaRecorder)</option><option value="gif">GIF (анимация)</option></select></label>
+        <label>Размер <select id="videoSize"><option value="original">Исходный размер</option><option>2048</option><option>4096</option><option value="custom">Вручную</option></select></label>
+        <div class="custom-size" id="videoCustomSize" hidden><label>Ширина (px) <input id="videoWidth" type="number" min="1" max="4096" step="1" value="1920" inputmode="numeric"></label><label>Высота (px) <input id="videoHeight" type="number" min="1" max="4096" step="1" value="1080" inputmode="numeric"></label><small>Пропорции модели сохраняются. Свободное место заполняется фоном.</small></div>
+        <div class="clip-range"><label>Начало (сек.) <input id="clipStart" type="number" min="0" step="any" value="0"></label><label>Конец (сек.) <input id="clipEnd" type="number" min="0" step="any" value="0"></label><button id="clipReset" type="button">Вся анимация</button><small id="clipHint" aria-live="polite"></small></div>
+        <label>FPS <select id="fps"><option>24</option><option selected>30</option><option>60</option></select></label>
+        <label>Режим битрейта <select id="bitrateMode"><option value="variable">VBR</option><option value="constant">CBR</option></select></label>
+        <label>Битрейт (Мбит/с) <select id="bitratePreset"><option value="auto">Auto</option><option>5</option><option>10</option><option>20</option><option>50</option><option>100</option><option value="custom">Вручную</option></select></label>
+        <label>Ручной битрейт <input id="bitrate" type="number" min="1" max="100" value="20"></label>
+        <label><input id="videoAlpha" type="checkbox"> Прозрачный фон (WebM / GIF)</label>
+        <small id="videoHint" aria-live="polite"></small>
+        <button id="video" disabled>Скачать видео</button><button id="cancel" disabled>Отмена</button>
+      </fieldset>
+    </div>
+    <div id="progress" role="status" aria-live="polite"></div>
+    <div id="status" role="status">Выберите файлы модели и нажмите «Загрузить модель».</div>
 
     <!-- Локальная библиотека Spine -->
     <script src="./Spine/spine-player.js"></script>
-    <script>
-        // Состояние приложения и доступ к интерфейсу
-        // ────────────────────────────────────────────────────────────
-        const $ = id => document.getElementById(id);
-        let player, busy = false, modelName = "model";
-
-        // Настройка WebGL и прозрачности PMA
-        // ────────────────────────────────────────────────────────────
-        if (!window.spine) {
-            $('status').textContent = 'Не найдена библиотека Spine/spine-player.js. Проверьте путь и локальный HTTP-сервер.';
-            throw Error('Spine library missing');
-        }
-        const originalUpload = spine.webgl.GLTexture.prototype.update;
-        spine.webgl.GLTexture.prototype.update = function (m) {
-            const gl = this.context.gl, old = gl.getParameter(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL);
-            gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-            try {
-                return originalUpload.call(this, m);
-            }
-            finally {
-                gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, old);
-            }
-        };
-        const original = HTMLCanvasElement.prototype.getContext;
-        HTMLCanvasElement.prototype.getContext = function (t, o) {
-            if (['webgl', 'webgl2', 'experimental-webgl'].includes(t))
-                o = { ...o, preserveDrawingBuffer: true };
-            return original.call(this, t, o);
-        };
-
-        // Вспомогательные функции для бинарных файлов
-        // ────────────────────────────────────────────────────────────
-        const enc = new TextEncoder();
-        const bytes = (...a) => Uint8Array.from(a);
-        const join = (...a) => {
-            let r = new Uint8Array(a.reduce((s, x) => s + x.length, 0)), i = 0;
-            for (let x of a) {
-                r.set(x, i);
-                i += x.length;
-            }
-            return r;
-        };
-        const u32 = n => bytes(n >>> 24, n >>> 16, n >>> 8, n);
-        function save(b, name) {
-            let u = URL.createObjectURL(b), a = document.createElement('a');
-            a.href = u;
-            a.download = name;
-            document.body.append(a);
-            a.click();
-            a.remove();
-            setTimeout(() => URL.revokeObjectURL(u), 60000);
-        }
-
-        // Canvas и фильтрация текстур
-        // ────────────────────────────────────────────────────────────
-        function canvas() {
-            let c = player?.canvas || document.querySelector('#player canvas');
-            if (!c || !c.width || !c.height)
-                throw Error('Canvas недоступен');
-            return c;
-        }
-        function textureMode() {
-            const gl = player.context.gl;
-            const textures = new Set();
-            for (const skin of player.skeleton.data.skins)
-                for (const e of skin.getAttachments()) {
-                    const t = e.attachment.region?.texture;
-                    if (t)
-                        textures.add(t);
-                }
-            for (const t of textures) {
-                t.bind();
-                gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-                gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, t.getImage());
-                gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-                t.setFilters(gl.LINEAR, gl.LINEAR);
-            }
-        }
-
-        // Границы модели и независимый рендерер
-        // ────────────────────────────────────────────────────────────
-        function bounds(sk) {
-            const o = new spine.Vector2(), z = new spine.Vector2();
-            sk.getBounds(o, z);
-            if (!Number.isFinite(z.x + z.y) || z.x <= 0 || z.y <= 0)
-                throw Error('Нет видимой геометрии');
-            return { x: o.x, y: o.y, r: o.x + z.x, t: o.y + z.y };
-        }
-        function makeExport(sk, box, videoSize = 0) {
-            const gl = player.context.gl, renderer = player.sceneRenderer, cam = renderer.camera, n = videoSize || +$('size').value, limit = Math.min(gl.getParameter(gl.MAX_TEXTURE_SIZE), gl.getParameter(gl.MAX_RENDERBUFFER_SIZE), gl.getParameter(gl.MAX_VIEWPORT_DIMS)[0], gl.getParameter(gl.MAX_VIEWPORT_DIMS)[1]), q = Math.min(n * (videoSize ? 1 : +$('ss').value), limit, 8192);
-            if (q < n)
-                throw Error('GPU не поддерживает выбранный размер');
-            const fb = gl.createFramebuffer(), tex = gl.createTexture();
-            gl.bindTexture(gl.TEXTURE_2D, tex);
-            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, q, q, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-            gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
-            gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
-            const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
-            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-            if (!ok) {
-                gl.deleteFramebuffer(fb);
-                gl.deleteTexture(tex);
-                throw Error('Не удалось создать буфер экспорта');
-            }
-            ;
-            const raw = new Uint8Array(q * q * 4), hi = document.createElement('canvas'), out = document.createElement('canvas');
-            hi.width = hi.height = q;
-            out.width = out.height = n;
-            const hc = hi.getContext('2d'), oc = out.getContext('2d'), im = hc.createImageData(q, q), span = Math.max(box.r - box.x, box.t - box.y) / 0.88;
-            return { out, draw() {
-                    const old = [cam.viewportWidth, cam.viewportHeight, cam.zoom, cam.position.x, cam.position.y], vp = gl.getParameter(gl.VIEWPORT);
-                    try {
-                        gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
-                        gl.viewport(0, 0, q, q);
-                        gl.clearColor(0, 0, 0, 0);
-                        gl.clear(gl.COLOR_BUFFER_BIT);
-                        cam.setViewport(span, span);
-                        cam.zoom = 1;
-                        cam.position.x = (box.x + box.r) / 2;
-                        cam.position.y = (box.y + box.t) / 2;
-                        renderer.begin();
-                        renderer.drawSkeleton(sk, true);
-                        renderer.end();
-                        gl.readPixels(0, 0, q, q, gl.RGBA, gl.UNSIGNED_BYTE, raw);
-                    }
-                    finally {
-                        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-                        gl.viewport(...vp);
-                        cam.setViewport(old[0], old[1]);
-                        cam.zoom = old[2];
-                        cam.position.x = old[3];
-                        cam.position.y = old[4];
-                        cam.update();
-                    }
-                    for (let y = 0; y < q; y++)
-                        for (let x = 0; x < q; x++) {
-                            let i = ((q - 1 - y) * q + x) * 4, j = (y * q + x) * 4, a = raw[i + 3];
-                            im.data[j + 3] = videoSize ? 255 : a;
-                            for (let k = 0; k < 3; k++)
-                                im.data[j + k] = videoSize ? raw[i + k] : (a ? Math.min(255, Math.round(raw[i + k] * 255 / a)) : 0);
-                        }
-                    hc.putImageData(im, 0, 0);
-                    oc.clearRect(0, 0, n, n);
-                    oc.imageSmoothingEnabled = true;
-                    oc.imageSmoothingQuality = 'high';
-                    oc.drawImage(hi, 0, 0, n, n);
-                    return out;
-                }, close() {
-                    gl.deleteFramebuffer(fb);
-                    gl.deleteTexture(tex);
-                } };
-        }
-
-        // Получение текущего кадра
-        // ────────────────────────────────────────────────────────────
-        function snapshot() {
-            textureMode();
-            const sk = player.skeleton, r = makeExport(sk, bounds(sk));
-            try {
-                return r.draw();
-            }
-            finally {
-                r.close();
-            }
-        }
-
-        // Кодирование PNG: палитра и 16 бит на канал
-        // ────────────────────────────────────────────────────────────
-        const crcTable = Array.from({ length: 256 }, (_, i) => {
-            for (let j = 0; j < 8; j++)
-                i = i & 1 ? 0xedb88320 ^ (i >>> 1) : i >>> 1;
-            return i;
-        });
-        function chunk(n, d) {
-            let b = join(enc.encode(n), d), c = 0xffffffff;
-            for (let x of b)
-                c = crcTable[(c ^ x) & 255] ^ (c >>> 8);
-            return join(u32(d.length), b, u32(c ^ 0xffffffff));
-        }
-        async function indexed(c) {
-            let w = c.width, h = c.height, p = c.getContext('2d').getImageData(0, 0, w, h).data;
-            let hist = new Map(), key = (r, g, b, a) => a === 0 ? 0 : 1 + ((r >> 3) << 14) + ((g >> 3) << 9) + ((b >> 3) << 4) + (a >> 4);
-            for (let i = 0; i < p.length; i += 4) {
-                let k = key(...p.subarray(i, i + 4)), v = hist.get(k);
-                if (!v)
-                    hist.set(k, v = [0, 0, 0, 0, 0, k]);
-                v[4]++;
-                for (let j = 0; j < 4; j++)
-                    v[j] += p[i + j];
-            }
-            let transparent = hist.get(0);
-            hist.delete(0);
-            let bins = [...hist.values()].map(v => [...v.slice(0, 4).map(x => x / v[4]), v[4], v[5]]);
-            let boxes = bins.length ? [bins] : [];
-            function stats(b) {
-                let lo = [255, 255, 255, 255], hi = [0, 0, 0, 0], n = 0;
-                for (let v of b) {
-                    n += v[4];
-                    for (let j = 0; j < 4; j++) {
-                        lo[j] = Math.min(lo[j], v[j]);
-                        hi[j] = Math.max(hi[j], v[j]);
-                    }
-                }
-                let ranges = hi.map((x, j) => (x - lo[j]) * (j === 3 ? 1.5 : 1)), axis = ranges.indexOf(Math.max(...ranges));
-                return [ranges[axis] * Math.sqrt(n), axis, n];
-            }
-            while (boxes.length < 256 - (transparent ? 1 : 0)) {
-                let best = -1, score = -1, st;
-                boxes.forEach((b, i) => {
-                    if (b.length > 1) {
-                        let s = stats(b);
-                        if (s[0] > score) {
-                            best = i;
-                            score = s[0];
-                            st = s;
-                        }
-                    }
-                });
-                if (best < 0)
-                    break;
-                let b = boxes[best].sort((a, z) => a[st[1]] - z[st[1]]), n = 0, k = 0;
-                while (k < b.length - 1 && n < st[2] / 2)
-                    n += b[k++][4];
-                k = Math.max(1, k);
-                boxes.splice(best, 1, b.slice(0, k), b.slice(k));
-            }
-            let palette = transparent ? [[0, 0, 0, 0]] : [], map = new Map();
-            if (transparent)
-                map.set(0, 0);
-            for (let b of boxes) {
-                let n = b.reduce((s, v) => s + v[4], 0), idx = palette.length;
-                palette.push([0, 1, 2, 3].map(j => Math.round(b.reduce((s, v) => s + v[j] * v[4], 0) / n)));
-                for (let v of b)
-                    map.set(v[5], idx);
-            }
-            let raw = new Uint8Array((w + 1) * h);
-            for (let y = 0; y < h; y++)
-                for (let x = 0; x < w; x++) {
-                    let i = (y * w + x) * 4;
-                    raw[y * (w + 1) + x + 1] = map.get(key(...p.subarray(i, i + 4)));
-                }
-            let compressed = new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream('deflate'))).arrayBuffer());
-            return new Blob([bytes(137, 80, 78, 71, 13, 10, 26, 10), chunk('IHDR', join(u32(w), u32(h), bytes(8, 3, 0, 0, 0))), chunk('PLTE', bytes(...palette.flatMap(v => v.slice(0, 3)))), chunk('tRNS', bytes(...palette.map(v => v[3]))), chunk('IDAT', compressed), chunk('IEND', bytes())], { type: 'image/png' });
-        }
-        async function rgba64(c) {
-            const w = c.width, h = c.height, ctx = c.getContext('2d');
-            let y = 0;
-            const rows = new ReadableStream({ pull(controller) {
-                    if (y === h) {
-                        controller.close();
-                        return;
-                    }
-                    const count = Math.min(8, h - y), p = ctx.getImageData(0, y, w, count).data, raw = new Uint8Array(count * (w * 8 + 1));
-                    for (let r = 0; r < count; r++) {
-                        let j = r * (w * 8 + 1) + 1;
-                        for (let i = r * w * 4; i < (r + 1) * w * 4; i++) {
-                            raw[j++] = p[i];
-                            raw[j++] = p[i];
-                        }
-                    }
-                    y += count;
-                    controller.enqueue(raw);
-                } });
-            const reader = rows.pipeThrough(new CompressionStream('deflate')).getReader();
-            const parts = [bytes(137, 80, 78, 71, 13, 10, 26, 10), chunk('IHDR', join(u32(w), u32(h), bytes(16, 6, 0, 0, 0)))];
-            while (true) {
-                const { done, value } = await reader.read();
-                if (done)
-                    break;
-                parts.push(chunk('IDAT', value));
-            }
-            parts.push(chunk('IEND', bytes()));
-            return new Blob(parts, { type: 'image/png' });
-        }
-
-        // Управление экспортом и обработка ошибок
-        // ────────────────────────────────────────────────────────────
-        async function run(fn) {
-            if (busy)
-                return;
-            busy = true;
-            $('loadModel').disabled = true;
-            $('png').disabled = $('video').disabled = true;
-            try {
-                await fn();
-            }
-            catch (e) {
-                $('progress').textContent = 'Ошибка: ' + e.message;
-                console.error(e);
-            }
-            finally {
-                busy = false;
-                $('png').disabled = false;
-                $('video').disabled = !player.animationState.getCurrent(0);
-                $('loadModel').disabled = false;
-            }
-        }
-
-        // Экспорт PNG
-        // ────────────────────────────────────────────────────────────
-        $('png').onclick = () => run(async () => {
-            let c = snapshot(), compact = $('pngMode').value === 'indexed', deep = $('pngMode').value === 'rgba64';
-            $('progress').textContent = compact ? 'Оптимизация палитры…' : 'Сохранение PNG без потери качества…';
-            let blob = compact ? await indexed(c) : deep ? await rgba64(c) : await new Promise((resolve, reject) => c.toBlob(b => b ? resolve(b) : reject(Error('Не удалось создать PNG')), 'image/png'));
-            save(blob, compact ? modelName + '_indexed.png' : deep ? modelName + '_rgba64.png' : modelName + '.png');
-            $('progress').textContent = 'PNG готов: ' + c.width + ' × ' + c.height + (compact ? ' • 256 цветов' : deep ? ' • RGBA 64 бит (из 8-битного рендера)' : ' • полноцветный RGBA');
-        });
-
-        // Контейнер WebM (EBML)
-        // ────────────────────────────────────────────────────────────
-        function num(n) {
-            let a = [];
-            do {
-                a.unshift(n % 256);
-                n = Math.floor(n / 256);
-            } while (n);
-            return bytes(...a);
-        }
-        function vint(n) {
-            let l = 1;
-            while (n >= 2 ** (7 * l) - 1)
-                l++;
-            let a = new Uint8Array(l);
-            for (let i = l - 1; i >= 0; i--) {
-                a[i] = n % 256;
-                n = Math.floor(n / 256);
-            }
-            a[0] |= 1 << (8 - l);
-            return a;
-        }
-        const el = (id, d) => join(num(id), vint(d.length), d), N = (id, n) => el(id, num(n)), S = (id, s) => el(id, enc.encode(s));
-        function F(id, n) {
-            let a = new Uint8Array(8);
-            new DataView(a.buffer).setFloat64(0, n);
-            return el(id, a);
-        }
-        function webm(frames, w, h, duration, fps) {
-            let header = el(0x1a45dfa3, join(N(0x4286, 1), N(0x42f7, 1), N(0x42f2, 4), N(0x42f3, 8), S(0x4282, 'webm'), N(0x4287, 2), N(0x4285, 2)));
-            let info = el(0x1549a966, join(N(0x2ad7b1, 1000000), F(0x4489, duration * 1000), S(0x4d80, 'Alicia'), S(0x5741, 'Alicia')));
-            let tracks = el(0x1654ae6b, el(0xae, join(N(0xd7, 1), N(0x73c5, 1), N(0x83, 1), S(0x86, 'V_VP8'), N(0x23e383, Math.round(1e9 / fps)), el(0xe0, join(N(0xb0, w), N(0xba, h))))));
-            let clusters = [], blocks = [], base = 0;
-            for (let f of frames) {
-                let t = Math.round(f.t / 1000);
-                if (t - base > 30000) {
-                    clusters.push(el(0x1f43b675, join(N(0xe7, base), ...blocks)));
-                    blocks = [];
-                    base = t;
-                }
-                let dt = t - base;
-                blocks.push(el(0xa3, join(bytes(0x81, dt >> 8, dt & 255, f.key ? 128 : 0), f.data)));
-            }
-            if (blocks.length)
-                clusters.push(el(0x1f43b675, join(N(0xe7, base), ...blocks)));
-            return new Blob([header, el(0x18538067, join(info, tracks, ...clusters))], { type: 'video/webm' });
-        }
-
-        // Покадровый экспорт видео и отмена
-        // ────────────────────────────────────────────────────────────
-        let cancelled = false;
-        const pause = ms => new Promise(r => setTimeout(r, ms));
-        $('cancel').onclick = () => {
-            cancelled = true;
-            $('cancel').disabled = true;
-            $('progress').textContent = 'Отмена…';
-        };
-        $('video').onclick = () => run(async () => {
-            if (!window.VideoEncoder)
-                throw Error('Нужен Chrome или Edge');
-            cancelled = false;
-            $('cancel').disabled = false;
-            let r, encoder, failure;
-            const check = () => {
-                if (cancelled)
-                    throw Error('Экспорт отменён');
-                if (failure)
-                    throw failure;
-            };
-            try {
-                textureMode();
-                const entry = player.animationState.getCurrent(0), anim = entry.animation, sk = new spine.Skeleton(player.skeleton.data);
-                if (player.skeleton.skin)
-                    sk.setSkin(player.skeleton.skin);
-                const fps = 30, count = Math.max(1, Math.ceil(anim.duration * fps)), w = 2048, h = w, frames = [];
-                let box;
-                function pose(t) {
-                    sk.setToSetupPose();
-                    anim.apply(sk, -1, t, false, null, 1, spine.MixBlend.setup, spine.MixDirection.mixIn);
-                    sk.updateWorldTransform();
-                }
-                for (let i = 0; i < count; i++) {
-                    check();
-                    pose(i / fps);
-                    let b = bounds(sk);
-                    box = box ? { x: Math.min(box.x, b.x), y: Math.min(box.y, b.y), r: Math.max(box.r, b.r), t: Math.max(box.t, b.t) } : b;
-                    if (i % 4 === 0) {
-                        $('progress').textContent = `Подготовка ${i + 1}/${count}`;
-                        await pause(20);
-                    }
-                }
-                let config = { codec: 'vp8', width: w, height: h, bitrate: w >= 4096 ? 40000000 : w >= 2048 ? 20000000 : 8000000, framerate: fps, hardwareAcceleration: 'prefer-hardware', latencyMode: 'quality' };
-                if (!(await VideoEncoder.isConfigSupported(config)).supported) {
-                    config.hardwareAcceleration = 'no-preference';
-                    if (!(await VideoEncoder.isConfigSupported(config)).supported)
-                        throw Error('Кодек не поддерживает выбранное разрешение');
-                }
-                r = makeExport(sk, box, w);
-                encoder = new VideoEncoder({ output: f => {
-                        let data = new Uint8Array(f.byteLength);
-                        f.copyTo(data);
-                        frames.push({ t: f.timestamp, key: f.type === 'key', data });
-                    }, error: e => failure = e });
-                encoder.configure(config);
-                for (let i = 0; i < count; i++) {
-                    check();
-                    await pause(80);
-                    while (encoder.encodeQueueSize >= 2) {
-                        check();
-                        await pause(50);
-                    }
-                    check();
-                    pose(i / fps);
-                    let c = r.draw(), frame = new VideoFrame(c, { timestamp: Math.round(i * 1e6 / fps), duration: Math.round(1e6 / fps), alpha: 'discard' });
-                    try {
-                        encoder.encode(frame, { keyFrame: i % (fps * 2) === 0 });
-                    }
-                    finally {
-                        frame.close();
-                    }
-                    $('progress').textContent = `Экспорт ${i + 1}/${count} (${Math.round((i + 1) / count * 100)}%)`;
-                    if (i % 8 === 7)
-                        await encoder.flush();
-                }
-                await encoder.flush();
-                check();
-                frames.sort((a, b) => a.t - b.t);
-                await pause(100);
-                save(webm(frames, w, h, count / fps, fps), modelName + '_' + anim.name.replace(/[\\/:*?"<>|]/g, '_') + '.webm');
-                $('progress').textContent = 'Видео готово';
-            }
-            finally {
-                $('cancel').disabled = true;
-                if (encoder && encoder.state !== 'closed')
-                    encoder.close();
-                if (r)
-                    r.close();
-            }
-        });
-
-        // Загрузка локальных ресурсов и запуск Spine
-        // ────────────────────────────────────────────────────────────
-        // Чтение выбранных файлов без отправки на сервер.
-        function dataURI(blob) {
-            return new Promise((resolve, reject) => {
-                const reader = new FileReader();
-                reader.onload = () => resolve(reader.result);
-                reader.onerror = () => reject(reader.error);
-                reader.readAsDataURL(blob);
-            });
-        }
-
-        // Определение страниц атласа средствами самого Spine.
-        function atlasPages(text) {
-            const pages = [];
-            new spine.TextureAtlas(text, name => {
-                pages.push(name);
-                const image = document.createElement('img');
-                image.width = image.height = 16;
-                return new spine.FakeTexture(image);
-            });
-            return pages;
-        }
-
-        function textureKey(name) {
-            return name.split(/[\\/]/).pop().toLowerCase()
-                .replace(/\.(png|webp|jpg|jpeg)$/i, '')
-                .replace(/\.rgba4444$/i, '');
-        }
-
-        function releasePlayer() {
-            if (!player) return;
-            player.stopRendering?.();
-            player.assetManager?.dispose();
-            player.sceneRenderer?.dispose();
-            player.context?.gl?.getExtension('WEBGL_lose_context')?.loseContext();
-            player = null;
-            $('player').replaceChildren();
-        }
-
-        $('loadModel').onclick = async () => {
-            if (busy) return;
-            const status = $('status');
-            const skeleton = $('skeletonFile').files[0];
-            const atlas = $('atlasFile').files[0];
-            const textures = Array.from($('textureFiles').files);
-            if (!skeleton || !atlas || !textures.length) {
-                status.textContent = 'Выберите скелет, атлас и текстуры.';
-                return;
-            }
-            busy = true;
-            $('loadModel').disabled = $('png').disabled = $('video').disabled = true;
-            try {
-                status.textContent = 'Загрузка модели…';
-                const atlasText = (await atlas.text()).replace(/^\uFEFF/, '').replace(/filter:\s*[^\r\n]+/g, 'filter: Linear,Linear');
-                const pages = atlasPages(atlasText);
-                if (!pages.length) throw Error('Атлас не содержит страниц.');
-                const raw = {};
-                const used = new Set();
-                for (const page of pages) {
-                    const matches = textures.filter(file => textureKey(file.name) === textureKey(page));
-                    const file = matches.length === 1 ? matches[0] :
-                        pages.length === 1 && textures.length === 1 ? textures[0] : null;
-                    if (!file || used.has(file)) throw Error('Не найдена однозначная текстура для страницы: ' + page);
-                    used.add(file);
-                    raw[page] = await dataURI(file);
-                }
-                const isJSON = /\.json$/i.test(skeleton.name);
-                const skeletonKey = isJSON ? 'model.json' : 'model.skel';
-                // Читаем имена анимаций до запуска просмотрщика.
-                const probeAtlas = new spine.TextureAtlas(atlasText, () =>
-                    new spine.FakeTexture({width: 2048, height: 2048}));
-                const loader = new spine.AtlasAttachmentLoader(probeAtlas);
-                const data = isJSON
-                    ? new spine.SkeletonJson(loader).readSkeletonData(await skeleton.text())
-                    : new spine.SkeletonBinary(loader).readSkeletonData(new Uint8Array(await skeleton.arrayBuffer()));
-                const initialAnimation = data.animations.find(a => a.name.toLowerCase() === 'idle')?.name
-                    || data.animations[0]?.name;
-                probeAtlas.dispose();
-                raw[skeletonKey] = await dataURI(skeleton);
-                raw['model.atlas'] = await dataURI(new Blob([atlasText], {type:'text/plain'}));
-                releasePlayer();
-                modelName = skeleton.name.replace(/(?:\.skel)?\.(bytes|json|skel)$/i, '');
-                $('progress').textContent = '';
-                await new Promise((resolve, reject) => {
-                    player = new spine.SpinePlayer('player', {
-                        ...(isJSON ? {jsonUrl:skeletonKey} : {skelUrl:skeletonKey}),
-                        atlasUrl: 'model.atlas',
-                        animation: initialAnimation,
-                        rawDataURIs: raw,
-                        alpha: true,
-                        premultipliedAlpha: true,
-                        backgroundColor: '#00000000',
-                        success: p => { player = p; resolve(); },
-                        error: (p, message) => reject(Error(String(message).replace(/<br\s*\/?\s*>/gi, ' ')))
-                    });
-                });
-                status.textContent = modelName + ' • ' + (initialAnimation || 'без анимации') + ' • ' + pages.length + ' текстурных страниц';
-                $('png').disabled = false;
-                $('video').disabled = !player.animationState.getCurrent(0);
-            } catch (e) {
-                releasePlayer();
-                status.textContent = 'Ошибка загрузки: ' + e.message;
-                console.error(e);
-            } finally {
-                busy = false;
-                $('loadModel').disabled = false;
-            }
-        };
-    </script>
+    <script src="./script.js"></script>
 </body>
 </html>
